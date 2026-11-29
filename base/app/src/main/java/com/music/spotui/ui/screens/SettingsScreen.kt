@@ -446,6 +446,12 @@ private fun PlaybackCachingSection() {
         checked = com.music.spotui.di.SongPlayer.preferSaved,
         onChecked = { com.music.spotui.di.SongPlayer.choosePreferSaved(it) },
     )
+    OptionRow(
+        label = "No ads, no pauses",
+        detail = "Spotify's player never plays, so its ads never come: saved songs play from the phone, the others stream from YouTube Music.",
+        checked = com.music.spotui.di.SongPlayer.adFree,
+        onChecked = { com.music.spotui.di.SongPlayer.chooseAdFree(it) },
+    )
     Divider()
 }
 

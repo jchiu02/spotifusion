@@ -182,7 +182,7 @@ object SongPlayer {
 
     private fun checkUnaskedPause(s: PlayerState) {
         val item = s.item ?: run { checkNothingPlays(); return }
-        if (!s.isPaused || !userWantsPlaying || autoResumeQueued) return
+        if (!s.isPaused || !userWantsPlaying || autoResumeQueued || adFree) return
         if (item.kind != app.myspoti.api.ItemKind.TRACK && item.kind != app.myspoti.api.ItemKind.EPISODE) return
         // The end of the list: nothing to go on with.
         val d = item.durationMs
@@ -222,7 +222,7 @@ object SongPlayer {
      * fallback ([playFallbackWithBitChord]) through the refusal path.
      */
     private fun checkNothingPlays() {
-        if (!userWantsPlaying || autoResumeQueued) return
+        if (!userWantsPlaying || autoResumeQueued || adFree || LocalPlayer.active.value) return
         val trackId = currentTrackId.takeIf { it.isNotBlank() } ?: return
         val ctx = currentContextUri
         val at = getCurrentPosition()
@@ -453,6 +453,18 @@ object SongPlayer {
             LocalPlayer.play(listOf(saved), 0, context = knownContextName(ctx).ifBlank { "Offline" }, contextUri = ctx, fallback = false, rescue = true)
         }
         return true
+    }
+
+    /**
+     * Settings > No ads, no pauses: Spotify's player never plays (so its ads never come). Saved
+     * songs play from the phone, the others stream from YouTube Music.
+     */
+    var adFree by androidx.compose.runtime.mutableStateOf(
+        Graph.app.getSharedPreferences("playback_prefs", android.content.Context.MODE_PRIVATE).getBoolean("ad_free", false))
+        private set
+    fun chooseAdFree(on: Boolean) {
+        adFree = on
+        Graph.app.getSharedPreferences("playback_prefs", android.content.Context.MODE_PRIVATE).edit().putBoolean("ad_free", on).apply()
     }
 
     /** Settings > Play saved songs first: a saved song plays from the phone even online. */
@@ -1117,7 +1129,7 @@ object SongPlayer {
 
         // Streams first: a saved copy plays only with no internet (or Data Saver on). Reported:
         // saved songs played from the phone even on a good connection, at lower quality.
-        if (isOffline || (preferSaved && episodeId == null && (offlineTrack != null || cachedTrack != null))) {
+        if (isOffline || ((preferSaved || adFree) && episodeId == null && (offlineTrack != null || cachedTrack != null))) {
             val primaryLocal = offlineTrack?.let(com.music.spotui.data.offline.OfflineStore::toLocalTrack)
                 ?: cachedTrack?.let(com.music.spotui.data.cache.PlaybackCacheStore::toLocalTrack)
 
@@ -1164,6 +1176,19 @@ object SongPlayer {
             playFallbackWithBitChord(app.myspoti.engine.R.string.drm_missing, explicitTrackId = trackId)
             return
         }
+        // No ads mode: a song not saved streams from YouTube Music; Spotify's player stays paused.
+        if (adFree && episodeId == null) {
+            if (MyspotiRuntime.isStarted) command { api.player.pause() }
+            bufferingState.value = true
+            scope.launch {
+                val meta = runCatching { api.catalog.track(itemUri) }.getOrNull()
+                main.post {
+                    app.myspoti.host.android.Logbook.log("no ads mode: ${meta?.name ?: trackId} from YouTube Music")
+                    playFallbackWithBitChord(app.myspoti.engine.R.string.play_refused, explicitTrackId = trackId, meta = meta)
+                }
+            }
+            return
+        }
         transport { isLatest ->
             playChecked(itemUri, isLatest) {
                 if (ctx != null) api.player.play(ctx, trackUri = itemUri, positionMs = positionMs, order = order?.takeIf { ctx == contextUri })
@@ -1192,7 +1217,7 @@ object SongPlayer {
             }.onFailure { Log.w(TAG, "fallback stream not found: ${it.message}") }.getOrNull()
         }
 
-    private fun playFallbackWithBitChord(fallbackToastRes: Int, explicitTrackId: String? = null) {
+    private fun playFallbackWithBitChord(fallbackToastRes: Int, explicitTrackId: String? = null, meta: app.myspoti.api.Track? = null) {
         val st = boundState
         val trackId = (explicitTrackId ?: pendingTrackId ?: currentTrackId.takeIf { it.isNotBlank() }
             ?: spotifyTrackIdForPlayback(lastRequestedSongKey)).orEmpty()
@@ -1201,16 +1226,18 @@ object SongPlayer {
                 (st.songId.value != 0 && it.id == st.songId.value)
         }
         val queryHint = lastRequestedSongKey.substringAfter('|', "").trim()
-        val title = matchedSong?.title?.takeIf { it.isNotBlank() }
+        val title = meta?.name?.takeIf { it.isNotBlank() }
+            ?: matchedSong?.title?.takeIf { it.isNotBlank() }
             ?: st?.title?.value?.takeIf { it.isNotBlank() }
             ?: queryHint
-        val singer = matchedSong?.singer?.takeIf { it.isNotBlank() }
+        val singer = meta?.artists?.joinToString(", ") { it.name }?.takeIf { it.isNotBlank() }
+            ?: matchedSong?.singer?.takeIf { it.isNotBlank() }
             ?: st?.singer?.value.orEmpty()
         val album = matchedSong?.album?.takeIf { it.isNotBlank() }
             ?: st?.album?.value.orEmpty()
         val coverUri = matchedSong?.coverUri?.takeIf { it.isNotBlank() }
             ?: st?.coverUri?.value.orEmpty()
-        val durMs = (matchedSong?.durationMs?.toLong()?.takeIf { it > 0L } ?: durationMs).coerceAtLeast(0L)
+        val durMs = (meta?.durationMs?.takeIf { it > 0L } ?: matchedSong?.durationMs?.toLong()?.takeIf { it > 0L } ?: durationMs).coerceAtLeast(0L)
         if (trackId.isBlank() && title.isBlank()) {
             main.post {
                 android.widget.Toast.makeText(Graph.app, fallbackToastRes, android.widget.Toast.LENGTH_LONG).show()
@@ -1297,8 +1324,11 @@ object SongPlayer {
 
     /** Advances to the next/previous track in [boundState]'s queue when playing in BitChord fallback mode. */
     fun advanceFallbackQueue(delta: Int) {
-        if (preferSaved && !offlineFallback && com.music.spotui.data.NetProbe.online()) {
-            val plan = QueuePreloader.plan
+        if ((preferSaved || adFree) && !offlineFallback && com.music.spotui.data.NetProbe.online()) {
+            // No ads mode: Spotify never played the list, so its order is the list's own.
+            val listed = lastRequestedContextUri.takeIf { adFree && it.isNotBlank() }
+                ?.let { c -> QueuePreloader.playlistIds(c)?.takeIf { currentTrackId in it } }
+            val plan = listed ?: QueuePreloader.plan
             val at = plan.indexOf(currentTrackId)
             val target = if (at >= 0) plan.getOrNull(at + delta) else null
             if (target != null) {
