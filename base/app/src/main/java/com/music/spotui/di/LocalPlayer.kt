@@ -102,8 +102,10 @@ object LocalPlayer {
     }
 
     /** Back to Spotify: stop and forget the local queue. */
-    fun stop() {
+    fun stop(why: String = "") {
         if (!active.value) return
+        // For a report on music stopping: what took the phone's player off.
+        if (why.isNotEmpty()) app.myspoti.host.android.Logbook.log("phone's player stops: $why")
         active.value = false
         fallbackMode = false
         rescue = false

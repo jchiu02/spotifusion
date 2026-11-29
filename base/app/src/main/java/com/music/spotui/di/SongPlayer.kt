@@ -346,6 +346,7 @@ object SongPlayer {
     private const val STALL_RESCUE_MS = 300L
     private var stuckSince = 0L
     @Volatile private var adChangedAt = 0L
+    private var lastRepauseAt = 0L
     private var seenUri = ""
     private var seenUriAt = 0L
     /** The song last asked for (picked, skipped to) and when: what a rescue must play. */
@@ -548,7 +549,7 @@ object SongPlayer {
         val at = plan.indexOf(currentTrackId)
         val target = if (at >= 0) plan.getOrNull(at + by) else null
         if (!com.music.spotui.data.NetProbe.online()) {
-            if (!skipOffline(by)) LocalPlayer.stop()
+            if (!skipOffline(by)) LocalPlayer.stop("nothing saved after it, no internet")
             return
         }
         val ctx = picked?.first ?: currentContextUri
@@ -1147,7 +1148,7 @@ object SongPlayer {
             }
         }
 
-        if (Looper.myLooper() == Looper.getMainLooper()) LocalPlayer.stop() else main.post { LocalPlayer.stop() }
+        if (Looper.myLooper() == Looper.getMainLooper()) LocalPlayer.stop("a song played on Spotify") else main.post { LocalPlayer.stop("a song played on Spotify") }
         val ctx = contextUri ?: if (standalone) null else contextRegistry[song]
         userWantsPlaying = true
         userMovedAt = SystemClock.elapsedRealtime()
@@ -1472,7 +1473,7 @@ object SongPlayer {
     /** Shuffle-play a list: Spotify picks the first track of its own shuffled context. */
     fun shufflePlay(songs: List<SongsModel>) {
         if (songs.isEmpty()) return
-        LocalPlayer.stop()
+        LocalPlayer.stop("shuffle play")
         val ctx = contextRegistry[songs.first().url]
         intendPlaying()
         transport {
@@ -2033,6 +2034,18 @@ object SongPlayer {
         if (s.isPaused) return true
         // A hand-over loading: Spotify is meant to play until the switch.
         if (LocalPlayer.inHandover) return true
+        // Reported: silence after a weak-signal rescue — the page, reloaded to get its device back,
+        // played the same song, and the phone's player gave way to it while Spotify could not
+        // play. The song the phone covers playing on Spotify too: Spotify is paused, every time.
+        val engineId = trackIdOf(s.item?.uri.orEmpty())
+        if (LocalPlayer.rescuing && engineId.isNotBlank() && engineId == currentTrackId) {
+            if (SystemClock.elapsedRealtime() - lastRepauseAt > 1_500) {
+                lastRepauseAt = SystemClock.elapsedRealtime()
+                app.myspoti.host.android.Logbook.log("Spotify started ${s.item?.name} too while the phone plays it: Spotify paused")
+                command { api.player.pause() }
+            }
+            return true
+        }
         // The page's last states from before the pause reached it.
         if (SystemClock.elapsedRealtime() - localStartedAt < LOCAL_GRACE_MS) return true
         if (s.item?.uri == engineUriBeforeLocal && !engineRepaused) {
@@ -2042,7 +2055,7 @@ object SongPlayer {
             return true
         }
         Log.i(TAG, "engine started playing: the local player yields")
-        LocalPlayer.stop()
+        LocalPlayer.stop("Spotify started ${s.item?.name}")
         return false
     }
 
