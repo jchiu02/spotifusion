@@ -45,6 +45,12 @@ object LocalPlayer {
                 override fun onEvents(player: Player, events: Player.Events) = publish()
                 override fun onAudioSessionIdChanged(audioSessionId: Int) = AudioFx.attachSession(audioSessionId)
                 // A file or stream that cannot play: never left silent.
+                // Reported (Timeless, 2 Dec): the phone's copy went quiet when the Spotify page
+                // started the same song — Android gave the page the speaker and paused this one.
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS && active.value)
+                        SongPlayer.onLocalFocusLost()
+                }
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                     app.myspoti.host.android.Logbook.log("phone's player error: ${error.errorCodeName}")
                     if (active.value) SongPlayer.onLocalSilence("error ${error.errorCodeName}")

@@ -529,6 +529,25 @@ object SongPlayer {
         return isBuffering && (movedAt == 0L || System.currentTimeMillis() - movedAt > 1_500)
     }
 
+    /**
+     * The phone's player lost the speaker. When it went to the app's own Spotify page (it started
+     * playing behind the phone's copy), Spotify is paused and the phone's copy plays on; a call or
+     * another app keeps the speaker.
+     */
+    fun onLocalFocusLost() {
+        main.post {
+            if (!userWantsPlaying || !LocalPlayer.active.value) return@post
+            val am = Graph.app.getSystemService(android.media.AudioManager::class.java)
+            if (am != null && (am.mode == android.media.AudioManager.MODE_IN_CALL || am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
+                    am.mode == android.media.AudioManager.MODE_RINGTONE)) return@post
+            val enginePlaying = MyspotiRuntime.isStarted && api.player.state.value?.isPaused == false
+            if (!enginePlaying && !LocalPlayer.rescuing && !LocalPlayer.fallbackMode) return@post
+            app.myspoti.host.android.Logbook.log("the Spotify page took the speaker from the phone's copy: Spotify paused, the phone plays on")
+            if (enginePlaying) command { api.player.pause() }
+            main.postDelayed({ if (LocalPlayer.active.value && userWantsPlaying) LocalPlayer.resume() }, 400)
+        }
+    }
+
     /** Spotify still playing, the song saved: it goes on from the phone with no gap. */
     fun seamlessHandover(why: String): Boolean {
         if (!MyspotiRuntime.isStarted || LocalPlayer.active.value || !userWantsPlaying || !playing || adState.value || _activeDevice.value != null) return false
