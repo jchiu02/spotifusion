@@ -86,6 +86,12 @@ fun SettingsScreen(navController: NavController) {
             Divider()
 
             com.music.spotui.ui.components.AudioSettings()
+            OptionRow(
+                label = "Thin text",
+                detail = "Lighter lettering everywhere: bold shows as medium, medium as regular.",
+                checked = com.music.spotui.ui.theme.TextWeight.thin,
+                onChecked = { com.music.spotui.ui.theme.TextWeight.choose(it) },
+            )
             Divider()
 
             PlaybackCachingSection()

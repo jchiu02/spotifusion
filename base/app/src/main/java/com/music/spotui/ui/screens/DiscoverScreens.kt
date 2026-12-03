@@ -50,6 +50,7 @@ import androidx.navigation.NavController
 import app.myspoti.api.best
 import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
+import kotlinx.coroutines.async
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.CrossFade
 import com.bumptech.glide.integration.compose.GlideImage
@@ -192,6 +193,24 @@ fun RecapScreen(navController: NavController) {
         }
     }
     val recap = loaded ?: ListenHistory.Recap(0, 0, emptyMap(), emptyList(), emptyList(), emptyList())
+    // Spotify Wrapped: the "Your Top Songs <year>" playlists Spotify made for this account,
+    // newest year first (searched for each year; only Spotify's own lists of that exact name).
+    val wrapped by produceState<List<app.myspoti.api.Playlist>?>(null) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val thisYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+            kotlinx.coroutines.coroutineScope {
+                (thisYear downTo 2016).map { year ->
+                    async {
+                        runCatching { MyspotiRuntime.api.search.playlists("Your Top Songs $year", 0, 20).items }.getOrDefault(emptyList())
+                            .firstOrNull { p ->
+                                p.name.trim().equals("Your Top Songs $year", ignoreCase = true) &&
+                                    (p.owner.orEmpty().equals("Spotify", ignoreCase = true) || p.ownerUri.orEmpty().endsWith(":spotify"))
+                            }
+                    }
+                }.mapNotNull { it.await() }
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().background(Background).statusBarsPadding()) {
         ScreenHeader(stringResource(R.string.recap_title), navController)
         LazyColumn(contentPadding = PaddingValues(bottom = com.music.spotui.ui.components.bottomBarsSpace())) {
@@ -232,6 +251,32 @@ fun RecapScreen(navController: NavController) {
                             Text(listOf(r.subtitle, stringResource(R.string.recap_plays, r.count)).filter { it.isNotBlank() }.joinToString(" • "),
                                 color = Subtle, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
+                    }
+                }
+            }
+            item {
+                Text("Spotify Wrapped", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp, 8.dp, 16.dp, 4.dp))
+                when {
+                    wrapped == null -> Text("Looking for your top songs of each year…", color = Subtle, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp))
+                    wrapped!!.isEmpty() -> Text("Spotify has no \"Your Top Songs\" lists for this account yet.", color = Subtle, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp))
+                }
+            }
+            items(wrapped.orEmpty(), key = { it.uri }) { p ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable { navController.navigate(com.music.spotui.ui.navigation.playlistRoute(p.uri.substringAfterLast(':'), p.name)) }
+                        .padding(16.dp, 8.dp),
+                ) {
+                    com.bumptech.glide.integration.compose.GlideImage(
+                        model = p.images.firstOrNull()?.url.orEmpty(), contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.size(56.dp).background(Color(0xFF282828)),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(p.name, color = Color.White, fontSize = 16.sp)
+                        Text(if (p.trackCount > 0) "Spotify · ${p.trackCount} songs" else "Spotify", color = Subtle, fontSize = 13.sp)
                     }
                 }
             }
