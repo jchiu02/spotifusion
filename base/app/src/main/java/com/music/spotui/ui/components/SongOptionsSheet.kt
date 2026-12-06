@@ -266,6 +266,14 @@ fun SongOptionsSheet(
                 com.music.spotui.di.Haptics.confirm()
                 onDismiss()
             }
+            // "Don't play this song": skipped whenever it comes up by itself, anywhere.
+            val songBlocked = com.music.spotui.data.BlockList.songBlocked(song.spotifyTrackId)
+            MenuRow(Icons.Outlined.Block, if (songBlocked) "Play this song again" else "Don't play this song", enabled = hasId) {
+                com.music.spotui.data.BlockList.setSong(song.spotifyTrackId, !songBlocked)
+                toast(if (songBlocked) "${song.title} plays again" else "${song.title} won't play: it's skipped from now on")
+                com.music.spotui.di.Haptics.confirm()
+                onDismiss()
+            }
             // "Don't play this artist": the track's first artist, kept out of radios and mixes.
             val artistBan by androidx.compose.runtime.produceState<Pair<String, Boolean>?>(null, trackUri) {
                 if (!hasId) return@produceState
@@ -278,6 +286,8 @@ fun SongOptionsSheet(
             MenuRow(Icons.Outlined.Block, stringResource(if (artistBan?.second == true) R.string.artist_unban else R.string.artist_ban),
                 enabled = artistBan != null) {
                 val (artist, banned) = artistBan ?: return@MenuRow
+                // Skipped by the app too, everywhere (Spotify's own ban only covers radios and mixes).
+                com.music.spotui.data.BlockList.setArtist(song.singer, !banned)
                 app.myspoti.host.android.MyspotiRuntime.scope.launch {
                     runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.setArtistBanned(artist, !banned) }
                 }

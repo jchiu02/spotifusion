@@ -347,6 +347,7 @@ object SongPlayer {
     private var stuckSince = 0L
     @Volatile private var adChangedAt = 0L
     private var lastRepauseAt = 0L
+    private var blockCheckedUri = ""
     private var seenUri = ""
     private var seenUriAt = 0L
     /** The song last asked for (picked, skipped to) and when: what a rescue must play. */
@@ -375,6 +376,16 @@ object SongPlayer {
                 // a new song loading was taken for a stall. No rescue in the 4 s after any song change.
                 val pageUri = _nowPlaying.value.uri
                 if (pageUri != seenUri) { seenUri = pageUri; seenUriAt = now }
+                // A blocked song (or artist) come up by itself on Spotify: skipped. Picked by hand: plays.
+                if (engine && !LocalPlayer.active.value && pageUri.isNotBlank() && pageUri != blockCheckedUri && now - seenUriAt > 300 && !adState.value) {
+                    blockCheckedUri = pageUri
+                    val id = trackIdOf(pageUri)
+                    val picked = id == wantedTrackId && now - wantedAt < 15_000
+                    if (!picked && com.music.spotui.data.BlockList.blocks(id, boundState?.singer?.value)) {
+                        app.myspoti.host.android.Logbook.log("${boundState?.title?.value ?: id} is on the don't-play list: skipped")
+                        command { api.player.next() }
+                    }
+                }
                 val stuck = engine && !LocalPlayer.active.value && userWantsPlaying && !adState.value &&
                     now - seenUriAt > 4_000 &&
                     _activeDevice.value == null && currentTrackId.isNotBlank() &&
@@ -486,6 +497,11 @@ object SongPlayer {
 
     /** The phone's player moved on to [t] by itself, in a list played offline: online again, it streams. */
     fun onLocalNext(t: com.music.spotui.data.local.LocalTrack) {
+        if (com.music.spotui.data.BlockList.blocks(spotifyIdOf(t), t.artist)) {
+            app.myspoti.host.android.Logbook.log("${t.title} is on the don't-play list: skipped")
+            main.post { LocalPlayer.nextAndPlay() }
+            return
+        }
         if (!offlineFallback || !LocalPlayer.fallbackMode || !com.music.spotui.data.NetProbe.online()) return
         val id = spotifyIdOf(t) ?: return
         offlineFallback = false
@@ -1349,7 +1365,10 @@ object SongPlayer {
                 ?.let { c -> QueuePreloader.playlistIds(c)?.takeIf { currentTrackId in it } }
             val plan = listed ?: QueuePreloader.plan
             val at = plan.indexOf(currentTrackId)
-            val target = if (at >= 0) plan.getOrNull(at + delta) else null
+            // Past songs on the don't-play list.
+            var i = if (at >= 0) at + delta else -1
+            while (i in plan.indices && com.music.spotui.data.BlockList.songBlocked(plan[i])) i += if (delta >= 0) 1 else -1
+            val target = plan.getOrNull(i)
             if (target != null) {
                 playSong(SPOTIFY_TRACK_PREFIX + target, contextUri = currentContextUri.ifBlank { null })
                 return

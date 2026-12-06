@@ -458,6 +458,21 @@ private fun PlaybackCachingSection() {
         checked = com.music.spotui.di.SongPlayer.adFree,
         onChecked = { com.music.spotui.di.SongPlayer.chooseAdFree(it) },
     )
+    // The don't-play list (songs and artists picked in a song's menu): its size, and undo all.
+    val blockedSongs = com.music.spotui.data.BlockList.songs.size
+    val blockedArtists = com.music.spotui.data.BlockList.artists.size
+    if (blockedSongs + blockedArtists > 0) {
+        androidx.compose.foundation.layout.Row(
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+        ) {
+            androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+                Text("Don't-play list", color = Color.White, fontSize = 16.sp)
+                Text("$blockedSongs songs, $blockedArtists artists skipped whenever they come up", color = Color(0xFFB3B3B3), fontSize = 12.sp)
+            }
+            androidx.compose.material3.TextButton(onClick = { com.music.spotui.data.BlockList.clear() }) { Text("Clear", color = Color.White) }
+        }
+    }
     Divider()
 }
 
