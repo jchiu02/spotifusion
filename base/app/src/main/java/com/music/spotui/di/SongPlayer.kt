@@ -1211,6 +1211,9 @@ object SongPlayer {
             playFallbackWithBitChord(app.myspoti.engine.R.string.drm_missing, explicitTrackId = trackId)
             return
         }
+        if (adFree && episodeId == null) main.post {
+            val l = adFreeList(); keepAheadAdFree(l, l.indexOfFirst { it.spotifyTrackId == trackId })
+        }
         // No ads mode: a song not saved streams from YouTube Music; Spotify's player stays paused.
         if (adFree && episodeId == null) {
             if (MyspotiRuntime.isStarted) command { api.player.pause() }
@@ -1358,7 +1361,88 @@ object SongPlayer {
     }
 
     /** Advances to the next/previous track in [boundState]'s queue when playing in BitChord fallback mode. */
+    // ── No ads mode: what plays after the list (Spotify's autoplay is not there to do it) ──
+    private val autoplay = mutableListOf<com.music.spotui.data.entity.SongsModel>()
+    private var autoplayFor = ""
+    @Volatile private var autoplayFetching = false
+
+    /** The list played from (the screen's list), then the songs added after it. */
+    private fun adFreeList(): List<com.music.spotui.data.entity.SongsModel> {
+        val ctx = currentContextUri
+        if (ctx != autoplayFor) { autoplay.clear(); autoplayFor = ctx }
+        val seen = HashSet<String>()
+        return (boundState?.queue?.value.orEmpty() + autoplay).filter { it.spotifyTrackId.isNotBlank() && seen.add(it.spotifyTrackId) }
+    }
+
+    /**
+     * Keeps about an hour ahead of [at] ready: those songs saved on the phone now, and, near the
+     * list's end, songs like the last ones added after it (fetched in the background).
+     */
+    private fun keepAheadAdFree(list: List<com.music.spotui.data.entity.SongsModel>, at: Int) {
+        if (!adFree) return
+        val ahead = mutableListOf<com.music.spotui.data.entity.SongsModel>()
+        var ms = 0L
+        for (s in list.drop((at + 1).coerceAtLeast(0))) {
+            if (com.music.spotui.data.BlockList.blocks(s.spotifyTrackId, s.singer)) continue
+            ahead += s; ms += s.durationMs.toLong().coerceAtLeast(180_000L)
+            if (ms >= 75 * 60_000L) break
+        }
+        if (ahead.isNotEmpty()) runCatching { com.music.spotui.data.cache.PlaybackCacheManager.preloadTracks(ahead) }
+        val left = list.size - (at + 1)
+        if (left < 15 && !autoplayFetching) {
+            autoplayFetching = true
+            scope.launch {
+                try { fetchAutoplay(list) } finally { autoplayFetching = false }
+                // The new songs saved ahead too.
+                val all = adFreeList()
+                keepAheadAdFree(all, all.indexOfFirst { it.spotifyTrackId == currentTrackId })
+            }
+        }
+    }
+
+    /** Songs like the list's last few, not already in it nor on the don't-play list (about 2 hours). */
+    private suspend fun fetchAutoplay(list: List<com.music.spotui.data.entity.SongsModel>) {
+        val have = list.map { it.spotifyTrackId }.toHashSet()
+        val seeds = list.takeLast(10).map { it.spotifyTrackId }.filter { it.isNotBlank() }.shuffled().take(5)
+        if (seeds.isEmpty()) return
+        val got = seeds.flatMap { seed -> runCatching { Graph.repository.provideRecommendations(listOf(seed)) }.getOrDefault(emptyList()) }
+            .filter { it.spotifyTrackId.isNotBlank() && it.spotifyTrackId !in have && !com.music.spotui.data.BlockList.blocks(it.spotifyTrackId, it.singer) }
+            .distinctBy { it.spotifyTrackId }.shuffled().take(40)
+        if (got.isEmpty()) return
+        main.post { autoplay += got.filter { g -> autoplay.none { it.spotifyTrackId == g.spotifyTrackId } } }
+        app.myspoti.host.android.Logbook.log("no ads mode: ${got.size} songs like this list added after it")
+    }
+
     fun advanceFallbackQueue(delta: Int) {
+        // Reported: in No ads mode, the list started again from the top at its end. The list goes
+        // on with songs like it (as Spotify's autoplay would), and the hour ahead is kept saved.
+        if (adFree && !offlineFallback && com.music.spotui.data.NetProbe.online()) {
+            val list = adFreeList()
+            val at = list.indexOfFirst { it.spotifyTrackId == currentTrackId }
+            var i = if (at >= 0) at + delta else if (delta >= 0) 0 else -1
+            while (i in list.indices && com.music.spotui.data.BlockList.blocks(list[i].spotifyTrackId, list[i].singer)) i += if (delta >= 0) 1 else -1
+            val target = list.getOrNull(i)
+            if (target != null) {
+                keepAheadAdFree(list, i)
+                playSong(SPOTIFY_TRACK_PREFIX + target.spotifyTrackId, contextUri = currentContextUri.ifBlank { null })
+                return
+            }
+            if (delta >= 0) {
+                // The end of the list and nothing added yet: fetched now, then played.
+                scope.launch {
+                    fetchAutoplay(list)
+                    main.post {
+                        val more = adFreeList()
+                        val next = more.getOrNull(list.size)
+                        if (next != null) { keepAheadAdFree(more, list.size); playSong(SPOTIFY_TRACK_PREFIX + next.spotifyTrackId, contextUri = currentContextUri.ifBlank { null }) }
+                        else LocalPlayer.stop("the end of the list, nothing like it found")
+                    }
+                }
+                return
+            }
+            if (LocalPlayer.active.value) LocalPlayer.seekTo(0)
+            return
+        }
         if ((preferSaved || adFree) && !offlineFallback && com.music.spotui.data.NetProbe.online()) {
             // No ads mode: Spotify never played the list, so its order is the list's own.
             val listed = lastRequestedContextUri.takeIf { adFree && it.isNotBlank() }
