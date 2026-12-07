@@ -1271,9 +1271,10 @@ object SongPlayer {
         val singer = meta?.artists?.joinToString(", ") { it.name }?.takeIf { it.isNotBlank() }
             ?: matchedSong?.singer?.takeIf { it.isNotBlank() }
             ?: st?.singer?.value.orEmpty()
-        val album = matchedSong?.album?.takeIf { it.isNotBlank() }
+        val album = meta?.album?.name?.takeIf { it.isNotBlank() } ?: matchedSong?.album?.takeIf { it.isNotBlank() }
             ?: st?.album?.value.orEmpty()
-        val coverUri = matchedSong?.coverUri?.takeIf { it.isNotBlank() }
+        val coverUri = meta?.album?.images?.maxByOrNull { it.width ?: 0 }?.url?.takeIf { it.isNotBlank() }
+            ?: matchedSong?.coverUri?.takeIf { it.isNotBlank() }
             ?: st?.coverUri?.value.orEmpty()
         val durMs = (meta?.durationMs?.takeIf { it > 0L } ?: matchedSong?.durationMs?.toLong()?.takeIf { it > 0L } ?: durationMs).coerceAtLeast(0L)
         if (trackId.isBlank() && title.isBlank()) {
@@ -1342,6 +1343,13 @@ object SongPlayer {
                         )
                     } else {
                         bufferingState.value = false
+                        // No ads mode: a song YouTube Music does not have is passed over, not a stop.
+                        if (adFree && userWantsPlaying && com.music.spotui.data.NetProbe.online()) {
+                            app.myspoti.host.android.Logbook.log("no ads mode: $title not found on YouTube Music, next song")
+                            currentTrackId = trackId
+                            advanceFallbackQueue(1)
+                            return@post
+                        }
                         playing = false
                         st?.updatePlayingState(false)
                         android.widget.Toast.makeText(Graph.app, fallbackToastRes, android.widget.Toast.LENGTH_LONG).show()
